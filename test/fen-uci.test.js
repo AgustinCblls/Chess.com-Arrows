@@ -40,7 +40,7 @@ describe('uci', () => {
     expect(parseInfoLine('info depth 5 multipv 1 score mate -3 pv e7e8q', 3)).toMatchObject({ move: 'e7e8q', type: 'mate', value: -3 });
   });
   it('el colector no mezcla una profundidad a medias con la anterior', () => {
-    const c = createLineCollector(() => 3);
+    const c = createLineCollector();
     const add = (d, r, m) => c.add({ depth: d, rank: r, move: m, type: 'cp', value: 0, pv: [m] });
     add(10, 1, 'e2e4'); add(10, 2, 'd2d4'); add(10, 3, 'g1f3');
     add(11, 1, 'd2d4'); // la 11 todavía no está completa
@@ -51,9 +51,23 @@ describe('uci', () => {
     expect(out[0].depth).toBe(11);
   });
   it('una jugada repetida en dos puestos se queda solo en el mejor', () => {
-    const c = createLineCollector(() => 2);
+    const c = createLineCollector();
     c.add({ depth: 8, rank: 1, move: 'e2e4' }); c.add({ depth: 8, rank: 2, move: 'e2e4' });
     expect(c.commit().length).toBe(1);
+  });
+  it('conserva la última pasada completa si stop trae puestos repetidos', () => {
+    const c = createLineCollector();
+    const add = (depth, moves) => moves.forEach((move, i) => c.add({ depth, rank: i + 1, move }));
+    const moves = ['e2e4', 'd2d4', 'g1f3'];
+    add(9, moves);
+    add(10, ['d2d4', 'd2d4', 'g1f3']);
+    expect(c.commit().map(l => l.move)).toEqual(moves);
+    add(10, moves);
+    expect(c.commit()[0].depth).toBe(10);
+    add(10, ['d2d4']);
+    expect(c.commit().map(l => l.move)).toEqual(moves);
+    c.reset();
+    expect(c.commit()).toBeNull();
   });
   it('formatEngineScore pasa al punto de vista de las blancas', () => {
     expect(formatEngineScore({ type: 'cp', value: 36 }, true)).toBe('+0.36');

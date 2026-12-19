@@ -1,14 +1,16 @@
 {
   "name": "chesscom-arrows",
-  "version": "9.8.1",
+  "version": "9.8.2",
+  "license": "GPL-3.0-or-later",
   "private": true,
   "description": "Engine move arrows for chess.com analysis and watched games (userscript + browser extension).",
   "type": "module",
   "scripts": {
     "build": "node scripts/build.mjs",
     "icons": "node scripts/make-icons.mjs",
+    "pretest": "npm run build",
     "test": "vitest run",
-    "check": "npm test && npm run build",
+    "check": "npm test && npm run package:firefox && node scripts/verify-firefox.mjs",
     "package:firefox": "node scripts/package-firefox.mjs",
     "lint:firefox": "npx --yes web-ext@8.3.0 lint --source-dir dist/firefox"
   },

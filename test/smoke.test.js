@@ -1,12 +1,10 @@
-// @vitest-environment jsdom
 // Carga el bundle construido (chrome-extension/content.js) en un DOM falso con un tablero
 // y unas líneas como las de chess.com, y comprueba que dibuja las flechas.
-import { describe, it, expect, beforeAll } from 'vitest';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { createPage } from './page.js';
 
-const bundle = readFileSync(join(process.cwd(), 'chrome-extension', 'content.js'), 'utf8');
-const tick = (ms = 50) => new Promise(r => setTimeout(r, ms));
+const { window, document, load, tick } = createPage();
+afterAll(() => window.close());
 
 function line(score, move) {
   return `<div class="engine-line-component"><span class="score-text-score">${score}</span><span class="engine-line-node">${move}</span></div>`;
@@ -14,7 +12,6 @@ function line(score, move) {
 
 describe('bundle en una página simulada', () => {
   beforeAll(async () => {
-    window.requestAnimationFrame = globalThis.requestAnimationFrame = cb => setTimeout(cb, 0);
     document.documentElement.lang = 'en';
     document.body.innerHTML = '<input type="checkbox" id="analysis" checked>' +
       line('+0.30', '1.e4') + line('+0.25', '1.d4') + line('+0.10', '1.Nf3');
@@ -31,9 +28,7 @@ describe('bundle en una página simulada', () => {
       isAtEndOfLine: () => true
     };
     document.body.appendChild(board);
-    // eslint-disable-next-line no-new-func
-    new Function(bundle)();
-    await tick(100);
+    await load();
   });
 
   it('expone una API de solo lectura', () => {
@@ -54,13 +49,36 @@ describe('bundle en una página simulada', () => {
     expect(ov.querySelectorAll('polygon').length).toBe(3);
   });
 
+  it.each([
+    ['partida propia', { getMode: () => ({ name: 'playing' }) }],
+    ['modo desconocido', { getMode: () => ({ name: 'puzzles' }) }],
+    ['modo ilegible', { getMode: () => { throw new Error('loading'); } }],
+    ['variante', { getVariant: () => 'chess960' }],
+    ['API ausente', null]
+  ])('borra las flechas aunque queden el switch y las líneas al pasar a %s', (_, change) => {
+    const board = document.querySelector('wc-chess-board');
+    const game = board.game;
+    const api = window.__top3ArrowsHybrid;
+    expect(board.querySelectorAll('polygon')).toHaveLength(3);
+    try {
+      board.game = change && { ...game, ...change };
+      api.refresh();
+      expect(board.querySelectorAll('polygon')).toHaveLength(0);
+      expect(api.status()).toMatchObject({ source: 'off', engine: { boots: 0, wantedFen: null } });
+    } finally {
+      board.game = game;
+      api.refresh();
+    }
+    expect(board.querySelectorAll('polygon')).toHaveLength(3);
+  });
+
   it('Alt+A (tecla física) oculta y vuelve a mostrar las flechas', async () => {
     const ov = document.getElementById('chess-top3-hybrid-arrows-overlay');
     // En macOS Option+A da key "å": debe funcionar igual por e.code
-    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'å', code: 'KeyA', altKey: true }));
+    document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'å', code: 'KeyA', altKey: true }));
     await tick();
     expect(ov.getAttribute('data-sig')).toBe('');
-    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', code: 'KeyA', altKey: true }));
+    document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'a', code: 'KeyA', altKey: true }));
     await tick();
     expect(ov.getAttribute('data-sig')).toContain('1e2e4');
   });
@@ -68,11 +86,11 @@ describe('bundle en una página simulada', () => {
   it('con el switch apagado no dibuja nada', async () => {
     const sw = document.getElementById('analysis');
     sw.checked = false;
-    sw.dispatchEvent(new Event('change', { bubbles: true }));
+    sw.dispatchEvent(new window.Event('change', { bubbles: true }));
     await tick();
     expect(document.getElementById('chess-top3-hybrid-arrows-overlay').getAttribute('data-sig')).toBe('');
     sw.checked = true;
-    sw.dispatchEvent(new Event('change', { bubbles: true }));
+    sw.dispatchEvent(new window.Event('change', { bubbles: true }));
     await tick();
   });
 });

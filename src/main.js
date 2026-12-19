@@ -3,14 +3,13 @@ import { SEL, selfCheck } from './selectors.js';
 import { info, warn, log, diag, diagSave, diagText, diagClear, markOnce, timeline } from './log.js';
 import { state, setScheduler } from './state.js';
 import {
-  getMainBoard, getGame, getModeName, isFlipped, getBoardPieces, getLegalInfo, getPositionFen,
-  getAnalysisLines, hasLinesPanel, chessComEngineShowsDepth, chessComDepth, learnedPieceLetters, classNameOf
+  getMainBoard, getGame, getModeName, isFlipped, getPositionFen,
+  getAnalysisLines, hasLinesPanel, chessComEngineShowsDepth, chessComDepth, classNameOf
 } from './board.js';
-import { resolveLineMove, detectNotation, learnPieceLetters, parseScoreText, comparableScore } from './san.js';
-import { fenTurnWhite, coordsToSquare } from './fen.js';
-import { formatEngineScore } from './uci.js';
+import { domArrows, engineArrows, completeArrows } from './arrows.js';
+import { coordsToSquare } from './fen.js';
 import {
-  isAnalysisActive, isFallbackAllowed, keepAnalysisOn, getKeepPref, noteUserSwitchClick, noteSwitchChange
+  isAnalysisActive, keepAnalysisOn, getKeepPref, noteUserSwitchClick, noteSwitchChange
 } from './fairplay.js';
 import { createEngine } from './engine.js';
 import { getOrCreateOverlay, render, holdArrows } from './draw.js';
@@ -72,7 +71,12 @@ const PAGE = (typeof unsafeWindow !== 'undefined' && unsafeWindow) ? unsafeWindo
   let lastError = '';
   let selfChecked = false;
 
-  function resetWait() { noLinesSince = 0; depthSeenSince = 0; }
+  function resetWait() {
+    noLinesSince = 0;
+    depthSeenSince = 0;
+    clearTimeout(graceTimer);
+    graceTimer = null;
+  }
 
   function isFinishedAtEnd(boardEl) {
     const game = getGame(boardEl);
@@ -97,66 +101,23 @@ const PAGE = (typeof unsafeWindow !== 'undefined' && unsafeWindow) ? unsafeWindo
   function update() {
     scheduled = false;
     let boardEl = null;
-    try { boardEl = getMainBoard(); currentBoard = boardEl; updateInner(boardEl); }
-    catch (e) {
+    try {
+      boardEl = getMainBoard();
+      if (currentBoard && currentBoard !== boardEl) {
+        currentBoard.querySelector('#' + OVERLAY_ID)?.remove();
+        resetWait();
+        Engine.release();
+      }
+      currentBoard = boardEl;
+      updateInner(boardEl);
+    } catch (e) {
+      stopAnalysis(boardEl, 'off');
       const msg = String(e && e.message || e);
       if (msg !== lastError) { lastError = msg; warn('error al actualizar:', e); }
     }
     try { UI.sync(); } catch (e) { log('panel de ajustes:', e); }
     try { diagSnapshot(boardEl); } catch (e) { /* el diagnóstico nunca debe romper nada */ }
     try { observeTargets(boardEl); adjustPolling(boardEl); } catch (e) { /* nada */ }
-  }
-
-  // Convierte una línea de chess.com en flecha: origen/destino y evaluación comparable (lado que mueve)
-  function domArrows(boardEl, lines) {
-    const pieces = getBoardPieces(boardEl);
-    let legal = getLegalInfo(boardEl);
-    if (!legal) {
-      // Sin la API del tablero: el turno se toma del FEN reconstruido, no del texto de la línea
-      const tw = fenTurnWhite(getPositionFen(boardEl));
-      if (tw !== null) lines.forEach(l => { if (!l.hasMoveNumber) l.isWhite = tw; });
-    }
-    const turnWhite = legal ? legal.turnWhite : null;
-    const lang = document.documentElement.lang || '';
-    // Idioma de las letras, mirando todas las jugadas de todas las líneas (no solo la primera)
-    const notation = detectNotation(lines.filter(l => !l.figurine).map(l => l.fullText), lang);
-    // Qué significa cada letra en este idioma, aprendido de la lista de jugadas de la partida
-    const learned = learnedPieceLetters(boardEl, learnPieceLetters);
-    const arrows = [];
-    lines.forEach(line => {
-      const move = resolveLineMove(line, legal, pieces, lang, notation, learned);
-      // chess.com a veces repite una jugada en dos líneas mientras las actualiza: se dibuja una sola vez
-      if (!move || arrows.some(a => a.from === move.from && a.to === move.to)) return;
-      const sc = parseScoreText(line.score);
-      let cmp = null;
-      if (sc && turnWhite !== null) cmp = comparableScore({ type: sc.type, value: turnWhite ? sc.value : -sc.value });
-      arrows.push({ rank: line.rank, from: move.from, to: move.to, label: line.score, cmp });
-    });
-    return arrows;
-  }
-
-  function engineLineArrow(l, rank, whiteToMove) {
-    return {
-      rank, from: l.move.slice(0, 2), to: l.move.slice(2, 4),
-      label: formatEngineScore(l, whiteToMove), cmp: comparableScore(l), pv: l.pv
-    };
-  }
-
-  // Quita las flechas que pierden más de hideWorseBy frente a la mejor (sirve para las dos fuentes)
-  function applyHideWorse(arrows) {
-    if (!(CONFIG.hideWorseBy > 0) || !arrows.length || arrows[0].cmp == null) return arrows;
-    const best = arrows[0].cmp;
-    return arrows.filter((a, i) => i === 0 || a.cmp == null || best - a.cmp <= CONFIG.hideWorseBy);
-  }
-
-  function engineArrows(res) {
-    const whiteToMove = res.turn !== 'b';
-    const lines = res.lines.slice(0, CONFIG.multiPv);
-    const arrows = applyHideWorse(lines.map(l => engineLineArrow(l, l.rank, whiteToMove)));
-    if (CONFIG.showReply && lines.length && lines[0].reply) {
-      arrows.push({ reply: true, rank: 0, from: lines[0].reply.slice(0, 2), to: lines[0].reply.slice(2, 4), label: '' });
-    }
-    return arrows;
   }
 
   // "Seguir la profundidad de chess.com": se le pasa al motor la profundidad que muestra chess.com
@@ -174,97 +135,54 @@ const PAGE = (typeof unsafeWindow !== 'undefined' && unsafeWindow) ? unsafeWindo
     if (!stable && !followTimer) followTimer = setTimeout(() => { followTimer = null; schedule(); }, FOLLOW_STABLE_MS - (now - ccDepthAt) + 20);
   }
 
-  function updateInner(boardEl) {
-    if (!boardEl) { resetWait(); state.lastSource = 'none'; Engine.release(); return; }
-    if (getGame(boardEl)) { markOnce('board'); runSelfCheck(boardEl); }
+  function stopAnalysis(boardEl, source) {
+    resetWait();
+    state.lastSource = source;
+    state.linesListed = false;
+    Engine.release();
+    const overlay = boardEl?.querySelector('#' + OVERLAY_ID);
+    if (overlay) render(overlay, null, false, source);
+  }
 
-    keepAnalysisOn(boardEl, () => Engine.prewarm());
+  function requestLines(fen) {
+    Engine.request(fen);
+    const res = Engine.getResult(fen);
+    return res && (res.depth >= CONFIG.minDepthToDraw || res.done) ? res : null;
+  }
+
+  function updateInner(boardEl) {
+    if (boardEl) {
+      if (getGame(boardEl)) { markOnce('board'); runSelfCheck(boardEl); }
+      keepAnalysisOn(boardEl);
+    }
+    // Validar el tablero antes de consultar las líneas o reanudar una búsqueda.
+    if (!isAnalysisActive(boardEl) || state.arrowsHidden) return stopAnalysis(boardEl, boardEl ? 'off' : 'none');
+    if (CONFIG.hideAtGameEnd && isFinishedAtEnd(boardEl)) return stopAnalysis(boardEl, 'none');
+    markOnce('analysisOn');
     syncFollowDepth();
 
     const overlay = getOrCreateOverlay(boardEl);
-    if (state.arrowsHidden || !isAnalysisActive(boardEl)) {
-      resetWait(); state.lastSource = 'off';
-      Engine.release();
-      render(overlay, null, false, 'off');
-      return;
-    }
-    markOnce('analysisOn');
-
     const flipped = isFlipped(boardEl);
-
-    // Partida terminada y tablero en su última jugada: no hay nada que sugerir
-    if (CONFIG.hideAtGameEnd && isFinishedAtEnd(boardEl)) {
-      resetWait(); state.lastSource = 'none';
-      Engine.release();
-      render(overlay, null, flipped, 'none');
-      return;
-    }
-
-    // 1) Camino normal: chess.com muestra las líneas de su motor → se leen del DOM
     const lines = getAnalysisLines();
     state.linesListed = lines.length > 0;
-    const allowed = lines.length > 0 && (CONFIG.ownEngineOnly || lines.length < CONFIG.multiPv || CONFIG.showReply) ? isFallbackAllowed(boardEl) : false;
-
-    // 0) "Ignorar las líneas de chess.com": igual que en Watch, todas las flechas salen del motor propio.
-    //    Mientras calcula se muestran las líneas de chess.com (paso 1).
-    if (CONFIG.ownEngineOnly && allowed) {
-      const fen = getPositionFen(boardEl);
-      const res = fen ? Engine.getResult(fen) : null;
-      if (fen) Engine.request(fen);
-      if (res && (res.depth >= CONFIG.minDepthToDraw || res.done)) {
-        resetWait(); state.lastSource = 'engine';
-        render(overlay, engineArrows(res), flipped, 'engine');
-        return;
-      }
-    }
-
     if (lines.length) {
-      resetWait(); state.lastSource = 'dom';
-      const arrows = domArrows(boardEl, lines);
-
-      // Si chess.com lista menos líneas que las flechas pedidas (su ajuste "Engine Lines" suele ser 3),
-      // o se quiere la respuesta esperada, el motor propio completa lo que falta, sin repetir jugadas.
-      let source = 'dom';
-      let reply = null;
-      const fen = allowed && arrows.length ? getPositionFen(boardEl) : null;
-      if (fen) {
-        Engine.request(fen);
-        const res = Engine.getResult(fen);
-        if (res && (res.depth >= CONFIG.minDepthToDraw || res.done)) {
-          const used = new Set(arrows.map(a => a.from + a.to));
-          const whiteToMove = res.turn !== 'b';
-          let rank = arrows.reduce((m, a) => Math.max(m, a.rank), 0);
-          for (let i = 0; i < res.lines.length && rank < CONFIG.multiPv; i++) {
-            const l = res.lines[i];
-            const key = l.move.slice(0, 4);
-            if (used.has(key)) continue;
-            used.add(key);
-            arrows.push(engineLineArrow(l, ++rank, whiteToMove));
-          }
-          // Respuesta esperada: la del motor propio, solo si su mejor jugada coincide con la de chess.com
-          const top = res.lines[0];
-          if (CONFIG.showReply && top && top.reply && arrows[0] && top.move.slice(0, 4) === arrows[0].from + arrows[0].to) {
-            reply = { reply: true, rank: 0, from: top.reply.slice(0, 2), to: top.reply.slice(2, 4), label: '' };
-          }
-          source = 'dom+engine';
-        }
+      resetWait();
+      const needEngine = CONFIG.ownEngineOnly || lines.length < CONFIG.multiPv || CONFIG.showReply;
+      const fen = CONFIG.fallbackEngine && needEngine ? getPositionFen(boardEl) : null;
+      const res = fen ? requestLines(fen) : null;
+      if (!fen) Engine.release();
+      if (CONFIG.ownEngineOnly && res) {
+        state.lastSource = 'engine';
+        render(overlay, engineArrows(res), flipped, 'engine');
       } else {
-        Engine.release();
+        const arrows = domArrows(boardEl, lines);
+        state.lastSource = res && arrows.length ? 'dom+engine' : 'dom';
+        render(overlay, completeArrows(arrows, res), flipped, state.lastSource);
       }
-      const out = applyHideWorse(arrows);
-      if (reply) out.push(reply);
-      state.lastSource = source;
-      render(overlay, out, flipped, source);
       return;
     }
 
-    // 2) chess.com no muestra líneas (p. ej. pestaña Watch: solo barra de evaluación) → motor propio
-    if (!isFallbackAllowed(boardEl)) {
-      resetWait(); state.lastSource = 'none';
-      Engine.release();
-      render(overlay, null, flipped, 'none');
-      return;
-    }
+    if (!CONFIG.fallbackEngine) return stopAnalysis(boardEl, 'none');
 
     // Se espera un momento por si chess.com todavía está cargando sus propias líneas.
     // En la vista Play/Watch (la que suele traer solo la barra) se arranca ya el worker.
@@ -293,17 +211,11 @@ const PAGE = (typeof unsafeWindow !== 'undefined' && unsafeWindow) ? unsafeWindo
     }
 
     const fen = getPositionFen(boardEl);
-    if (!fen) {
-      state.lastSource = 'none';
-      Engine.release();
-      render(overlay, null, flipped, 'none');
-      return;
-    }
+    if (!fen) return stopAnalysis(boardEl, 'none');
 
     state.lastSource = 'engine';
-    Engine.request(fen);
-    const res = Engine.getResult(fen);
-    if (!res || (res.depth < CONFIG.minDepthToDraw && !res.done)) {
+    const res = requestLines(fen);
+    if (!res) {
       holdArrows(overlay, flipped, 'engine'); // posición nueva: las flechas anteriores se atenúan un instante
       return;
     }

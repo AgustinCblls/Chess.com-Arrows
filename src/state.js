@@ -3,8 +3,7 @@ export const state = {
   lastSource: 'none',   // dom | engine | dom+engine | none | off
   linesListed: false,   // chess.com muestra ahora su panel de líneas
   arrowsHidden: false,  // Alt + tecla oculta o muestra las flechas; no se guarda
-  hoverSquare: null,    // casilla bajo el ratón (para ver la variante de una flecha)
-  lastLines: []         // últimas líneas del motor propio dibujadas (con su variante)
+  hoverSquare: null     // casilla bajo el ratón (para ver la variante de una flecha)
 };
 
 // Planificador: lo registra main.js para que cualquier módulo pueda pedir un repintado

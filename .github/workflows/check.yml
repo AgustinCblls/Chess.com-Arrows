@@ -1,0 +1,28 @@
+name: Check
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run check
+      - name: Check committed bundles
+        run: git diff --exit-code -- chess_analysis_arrows.user.js chrome-extension/content.js chrome-extension/manifest.json
+      - name: Rebuild from the source archive
+        run: |
+          unzip -q dist/chesscom-arrows-source-*.zip -d "$RUNNER_TEMP/source"
+          cd "$RUNNER_TEMP/source"
+          npm ci
+          npm run check
+          diff -r "$GITHUB_WORKSPACE/dist/firefox" dist/firefox

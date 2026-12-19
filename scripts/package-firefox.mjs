@@ -2,8 +2,8 @@
 //   dist/chesscom-arrows-firefox-<v>.zip  → el complemento (manifest.json en la raíz)
 //   dist/chesscom-arrows-source-<v>.zip   → el código fuente y cómo compilarlo (AMO lo exige porque
 //                                            content.js sale de un empaquetador)
-// La versión para tiendas no descarga nada de fuera: usa el Stockfish de chess.com o el incluido en engine/.
-import { readFileSync, writeFileSync, mkdirSync, rmSync, readdirSync, statSync, existsSync } from 'node:fs';
+// La versión para tiendas no descarga ni ejecuta código remoto: usa únicamente el Stockfish 19 lite incluido en engine/.
+import { readFileSync, writeFileSync, mkdirSync, rmSync, readdirSync, statSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -75,6 +75,7 @@ const addon = {
   'manifest.json': enc(JSON.stringify(manifest, null, 2) + '\n'),
   'content.js': enc('// Generated from src/ by scripts/package-firefox.mjs (store build: no remote code).\n' + await bundle({ store: true })),
   'bridge.js': file('src', 'bridge.js'),
+  'LICENSE': file('LICENSE'),
   'THIRD_PARTY_NOTICES.txt': enc(notices),
   'engine/Copying.txt': file('vendor', 'stockfish', 'Copying.txt')
 };
@@ -90,7 +91,7 @@ for (const dir of ['_locales', 'icons']) {
 
 // ── Código fuente ──
 const SOURCE_DIRS = ['src', 'scripts', 'test', 'vendor', 'chrome-extension/_locales', 'chrome-extension/icons'];
-const SOURCE_FILES = ['package.json', 'package-lock.json', 'vitest.config.js', 'README.md', '.gitignore', 'chrome-extension/manifest.json'];
+const SOURCE_FILES = ['package.json', 'package-lock.json', 'vitest.config.js', 'README.md', 'LICENSE', '.gitignore', 'chrome-extension/manifest.json'];
 const source = {};
 for (const d of SOURCE_DIRS) {
   (function walk(abs) {
@@ -100,16 +101,18 @@ for (const d of SOURCE_DIRS) {
     }
   })(p(...d.split('/')));
 }
-SOURCE_FILES.filter(f => existsSync(p(f))).forEach(f => { source[f] = file(...f.split('/')); });
+SOURCE_FILES.forEach(f => { source[f] = file(...f.split('/')); });
 source['BUILD.md'] = enc(`# Building the Firefox add-on from source
 
 Requirements: Node.js 20 or newer and npm (tested with Node ${process.versions.node}). Any OS.
 
 \`\`\`
 npm ci
-npm test
-npm run package:firefox
+npm run check
 \`\`\`
+
+The check command builds the userscript and Chrome content script before running the tests.
+It then packages and verifies both Firefox archives. Generated files are omitted from this source archive.
 
 The add-on is written to \`dist/chesscom-arrows-firefox-${version}.zip\`. Its \`content.js\` is built from
 \`src/\` with esbuild (\`scripts/build.mjs\`, store build: not minified, no remote code).

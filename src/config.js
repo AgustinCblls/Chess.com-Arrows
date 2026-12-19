@@ -4,8 +4,8 @@ export const VERSION = typeof __VERSION__ !== 'undefined' ? __VERSION__ : 'dev';
 export const CONFIG = {
   fallbackEngine: true,       // false = solo leer las líneas que muestra chess.com
   keepAnalysisOnWhileWatching: true, // al mirar partidas, vuelve a encender el switch Analysis si chess.com lo apaga (p. ej. en una revancha)
-  // Fair play: el motor propio solo corre si el tablero está en uno de estos modos.
-  // Si el modo no se puede leer (chess.com cambió su API) el motor NO arranca.
+  // Fair play: solo se dibujan flechas si el tablero está en uno de estos modos.
+  // Si el modo no se puede leer (chess.com cambió su API) no se analiza ni se dibuja.
   fairPlayModes: ['analysis', 'observing', 'review'],
   // Estos se cambian también desde el panel de ajustes y se recuerdan en el navegador
   multiPv: 3,                 // flechas: líneas que calcula el motor propio y máximo que se dibuja (1-5)

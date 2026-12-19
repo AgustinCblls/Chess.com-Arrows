@@ -26,10 +26,11 @@ export function parseInfoLine(line, maxRank) {
 // Junta las líneas que va mandando el motor por profundidad y devuelve las de la profundidad
 // completa más alta. Si la búsqueda se corta a mitad de una pasada, mezclar profundidades deja
 // las flechas en un orden que no cuadra con sus números.
-export function createLineCollector(getMultiPv) {
-  let pending = new Map();
+export function createLineCollector() {
+  const pending = new Map();
+  let best = null;
   return {
-    reset() { pending = new Map(); },
+    reset() { pending.clear(); best = null; },
     size() { return pending.size; },
     add(info) {
       let atDepth = pending.get(info.depth);
@@ -38,23 +39,20 @@ export function createLineCollector(getMultiPv) {
     },
     // Devuelve las líneas elegidas (ordenadas por puesto, sin jugadas repetidas) o null
     commit() {
-      if (!pending.size) return null;
-      const depths = Array.from(pending.keys()).sort((a, b) => b - a);
-      let chosen = depths[depths.length - 1];
-      for (let i = 0; i < depths.length; i++) {
-        const size = pending.get(depths[i]).size;
-        let lowerMax = 0;
-        for (let j = i + 1; j < depths.length; j++) lowerMax = Math.max(lowerMax, pending.get(depths[j]).size);
-        const complete = i + 1 < depths.length ? size >= lowerMax : size >= getMultiPv();
-        if (complete) { chosen = depths[i]; break; }
+      // Al recibir stop, Stockfish puede repetir una jugada en dos puestos de la misma
+      // profundidad. Comparar las jugadas distintas antes de descartar la pasada anterior.
+      for (const [depth, byRank] of pending) {
+        const seen = new Set();
+        const lines = Array.from(byRank.values())
+          .sort((a, b) => a.rank - b.rank)
+          .filter(l => !seen.has(l.move) && seen.add(l.move));
+        if (!best || lines.length > best.length ||
+            (lines.length === best.length && depth >= best[0].depth)) best = lines;
       }
-      depths.forEach(dd => { if (dd < chosen) pending.delete(dd); });
-      // A mitad de una iteración una jugada puede figurar en dos puestos: se conserva el mejor
-      const seenMoves = new Set();
-      const lines = Array.from(pending.get(chosen).values())
-        .sort((a, b) => a.rank - b.rank)
-        .filter(l => !seenMoves.has(l.move) && seenMoves.add(l.move));
-      return lines.length ? lines : null;
+      if (best) {
+        for (const depth of pending.keys()) if (depth < best[0].depth) pending.delete(depth);
+      }
+      return best;
     }
   };
 }

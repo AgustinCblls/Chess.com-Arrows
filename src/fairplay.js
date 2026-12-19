@@ -1,7 +1,5 @@
 // ─────────────────────────── Fair play ───────────────────────────
-// El motor propio solo corre donde chess.com mismo ofrece análisis: su switch "Analysis" debe existir
-// y estar encendido, y el tablero debe estar en un modo conocido de análisis u observación.
-// Ante cualquier duda (API desconocida, modo ilegible) NO se analiza: falla cerrado.
+// Todas las fuentes de flechas requieren un modo conocido y el switch de Analysis activo.
 import { CONFIG } from './config.js';
 import { SEL } from './selectors.js';
 import { getGame, getModeName, isRealBoard } from './board.js';
@@ -10,39 +8,25 @@ import { diag, log } from './log.js';
 // En la vista Play/Watch el switch Analysis solo existe en la subpestaña de movimientos: al pasar
 // a Chat chess.com lo quita de la página aunque el análisis siga encendido. Si la última vez que se
 // vio estaba encendido y chess.com sigue mostrando su barra de evaluación, se considera encendido.
-let lastSwitchOn = false;
+let watchingGame = null;
 
-function analysisSwitch() {
-  return document.querySelector(SEL.analysisSwitch) || document.querySelector(SEL.watchSwitch);
-}
-
-function switchHiddenButOn() {
-  return lastSwitchOn && document.querySelector(SEL.evalBar) !== null;
-}
-
-export function isWatching(boardEl) {
+function isWatching(boardEl) {
   return getModeName(boardEl) === 'observing';
-}
-
-// ¿Está encendido el análisis de chess.com? Solo cuenta su switch real (ya no cualquier interruptor de la página).
-export function isAnalysisActive(boardEl) {
-  const toggle = analysisSwitch();
-  if (toggle) { lastSwitchOn = toggle.checked; return toggle.checked; }
-  return switchHiddenButOn() && isWatching(boardEl);
 }
 
 let lastBlockReason = '';
 function blocked(reason, extra) {
-  if (reason !== lastBlockReason) { lastBlockReason = reason; diag('engineBlocked', Object.assign({ reason }, extra || {})); log('motor propio bloqueado:', reason); }
+  if (reason !== lastBlockReason) {
+    lastBlockReason = reason;
+    diag('engineBlocked', { reason, ...extra });
+    log('análisis bloqueado:', reason);
+  }
   return false;
 }
 
-export function isFallbackAllowed(boardEl) {
-  if (!CONFIG.fallbackEngine) return blocked('disabled');
-  const toggle = analysisSwitch();
-  // Con el switch oculto (pestaña Chat, etc.) solo se sigue si se está mirando una partida ajena
-  if (toggle ? !toggle.checked : !(switchHiddenButOn() && isWatching(boardEl))) return blocked('switchOff');
-  // Solo sobre el tablero real, no sobre el marcador que chess.com pinta mientras carga la página
+export function isAnalysisActive(boardEl) {
+  const previousGame = watchingGame;
+  watchingGame = null;
   if (!isRealBoard(boardEl)) return blocked('noBoard');
   const game = getGame(boardEl);
   if (!game) return blocked('noGameApi');
@@ -53,6 +37,13 @@ export function isFallbackAllowed(boardEl) {
     const variant = typeof game.getVariant === 'function' ? game.getVariant() : null;
     if (variant !== 'chess') return blocked('variant', { variant: String(variant) }); // solo ajedrez estándar
   } catch (e) { return blocked('variantError'); }
+  const toggle = document.querySelector(SEL.analysisSwitch) || document.querySelector(SEL.watchSwitch);
+  if (toggle) {
+    if (!toggle.checked) return blocked('switchOff');
+  } else if (mode !== 'observing' || previousGame !== game || !document.querySelector(SEL.evalBar)) {
+    return blocked('switchOff');
+  }
+  if (mode === 'observing') watchingGame = game;
   lastBlockReason = '';
   return true;
 }
@@ -81,15 +72,10 @@ export function noteSwitchChange(checked) {
   }
 }
 
-export function keepAnalysisOn(boardEl, prewarm) {
+export function keepAnalysisOn(boardEl) {
   if (!CONFIG.keepAnalysisOnWhileWatching || keepPref !== true) return;
   const toggle = document.querySelector(SEL.watchSwitch);
-  if (!toggle) {
-    // chess.com todavía no dibujó el switch: se adelanta el arranque del worker (sin analizar nada)
-    if (CONFIG.fallbackEngine && isWatching(boardEl)) prewarm();
-    return;
-  }
-  if (toggle.disabled) return;
+  if (!toggle || toggle.disabled) return;
   if (toggle.checked) { failedAutoClicks = 0; return; }
   if (!isWatching(boardEl)) return;
   const now = Date.now();

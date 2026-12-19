@@ -1,12 +1,10 @@
-// @vitest-environment jsdom
 // Página en español (Events): las líneas de chess.com usan R = Rey, D = Dama, T = Torre, A = Alfil, C = Caballo.
 // Posición del informe: "25.Re2" es el rey de d1 a e2, no la torre de e1.
-import { describe, it, expect, beforeAll } from 'vitest';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { createPage } from './page.js';
 
-const bundle = readFileSync(join(process.cwd(), 'chrome-extension', 'content.js'), 'utf8');
-const tick = (ms = 50) => new Promise(r => setTimeout(r, ms));
+const { window, document, load } = createPage();
+afterAll(() => window.close());
 
 // Cada jugada en su propio elemento, como hace chess.com (sin espacios en textContent)
 function line(score, moves) {
@@ -16,7 +14,6 @@ function line(score, moves) {
 
 describe('página en español', () => {
   beforeAll(async () => {
-    window.requestAnimationFrame = globalThis.requestAnimationFrame = cb => setTimeout(cb, 0);
     document.documentElement.lang = 'es';
     document.body.innerHTML = '<input type="checkbox" id="analysis" checked><wc-evaluation-lines>' +
       line('-2.17', ['25.Re2', 'Da2', '26.Tb1', 'Ad8', '27.Dg3']) +
@@ -36,8 +33,7 @@ describe('página en español', () => {
       isAtEndOfLine: () => true
     };
     document.body.appendChild(board);
-    new Function(bundle)();
-    await tick(100);
+    await load();
   });
 
   it('la primera flecha es el rey d1-e2 y las otras dos la dama', () => {

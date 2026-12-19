@@ -2,7 +2,7 @@
 
 Draws the engine's best moves as arrows on the chess.com board: three by default, up to five, in the style of chess.com's own arrows.
 
-Nothing else to install: when chess.com does not show engine lines, the script starts a second copy of the Stockfish build that chess.com already ships, in a Web Worker inside the page. If that build is not available, it falls back to Stockfish 19 (bundled in the Firefox add-on, downloaded and checked by hash in the userscript).
+When chess.com does not show engine lines, the script runs Stockfish in a Web Worker. Firefox uses the copy included with the add-on. The userscript and Chrome extension first try chess.com's own engine and can download a verified fallback.
 
 Available as a Firefox add-on, a userscript (Tampermonkey, Violentmonkey) and an unpacked Chrome extension: see [Install](#install).
 
@@ -56,7 +56,7 @@ To update, download the ZIP again, replace the folder and press the reload icon 
 
 1. Open [chess.com/analysis](https://www.chess.com/analysis), or any game, and turn on chess.com's **Analysis** switch.
 2. The arrows appear on the board and follow every move.
-3. Optional: in the browser console (F12 → **Console**) you should see `[Top3 Arrows] v9.8.1 cargado.`
+3. Optional: in the browser console (F12 → **Console**) you should see `[Top3 Arrows] v9.8.2 cargado.`
 
 The settings are at the top of the **Analysis** tab of chess.com's own settings window (the gear next to the board). See [Settings](#settings).
 
@@ -67,6 +67,12 @@ The settings are at the top of the **Analysis** tab of chess.com's own settings 
 - Chrome and similar: `chrome://extensions` → **Remove** on the extension's card.
 
 The settings are stored in chess.com's local storage under `top3arrows_settings`; clearing chess.com's site data removes them.
+
+## What's new in 9.8.2
+
+- The script clears all arrows and stops searching when the board switches to a live game or its mode becomes unreadable, even if analysis lines are still on the page.
+- Checkmate and stalemate now end the search. When a search stops mid-update, the script keeps the last complete set of distinct moves.
+- The Firefox source archive can be rebuilt and tested from a clean install.
 
 ## What's new in 9.8.1
 
@@ -225,7 +231,7 @@ The remaining options are in [`src/config.js`](src/config.js) (run `npm run buil
 | Option | Default | Meaning |
 |---|---|---|
 | `fallbackEngine` | `true` | Set to `false` to only read the lines chess.com shows |
-| `fairPlayModes` | `['analysis', 'observing', 'review']` | Board modes in which the script's engine may run. Any other mode, or a mode that cannot be read, keeps it off |
+| `fairPlayModes` | `['analysis', 'observing', 'review']` | Board modes that allow arrows from either source. An unknown or unreadable mode blocks both |
 | `keepAnalysisOnWhileWatching` | `true` | Switch chess.com's Analysis back on when it resets it while you are watching |
 | `multiPv`, `maxTimeMs`, `maxDepth`, `hashMb`, `hideWorseBy` | `3`, `8000`, `18`, `16`, `0` | Starting values for the sliders above |
 | `arrowStyle`, `scoresWatch`, `scoresWithLines`, `showReply`, `ownEngineOnly`, `widthByEval`, `pvOnHover`, `followChessComDepth` | `'chesscom'`, `true`, `false`, `false`, `false`, `false`, `false`, `true` | Starting values for the style selector and the checkboxes |
@@ -246,23 +252,15 @@ The remaining options are in [`src/config.js`](src/config.js) (run `npm run buil
 ## How it works
 
 - **chess.com shows lines.** The script reads the first move of each line from the page (`wc-evaluation-lines` or `.engine-line-component`) and turns it into squares using the board's own list of legal moves.
-- **chess.com shows no lines.** The script takes the exact position from the board (`wc-chess-board.game.getFEN()`), finds the Stockfish worker URL in `window.chesscom.featuresConfig`, and runs it with the `MultiPV` and hash size chosen in the settings panel. chess.com's own engine and evaluation bar are left alone.
-- **Fallbacks.** Without the board API, the position is rebuilt from the page. If chess.com's engine cannot be found:
-  - the **Firefox add-on** uses the **Stockfish 19 lite** it carries inside (single-threaded WASM, about 1.9 MB). It downloads nothing;
-  - the **userscript** and the unpacked Chrome extension download that same Stockfish 19 lite from unpkg, and if that fails, stockfish.js 10.0.2 from cdnjs.
-
-  Every engine file is pinned to an exact version and checked against a fixed integrity hash (SRI) before it runs. `__top3ArrowsHybrid.testReserveEngine()` switches to these engines to try them.
+- **chess.com shows no lines.** The script reads the position from the board. If the position is missing, it can reconstruct it from the pieces after confirming the game mode and variant.
+- **Stockfish.** Firefox uses the bundled Stockfish 19 lite. The userscript and unpacked Chrome extension try chess.com's engine first, then Stockfish 19 lite from unpkg and finally stockfish.js 10.0.2 from cdnjs. The bundled and CDN files are checked against fixed integrity hashes before use.
 - **When chess.com changes its page.** Every selector the script uses is in [`src/selectors.js`](src/selectors.js). If the board or its API is missing, the console says what was not found.
 
 ## Fair play
 
-The script's engine starts only when all of these hold:
+The script checks the board before drawing arrows from either source or requesting a search. It requires standard chess, a readable game API and a board mode of `analysis`, `observing` or `review`. If any check fails, it clears existing arrows and stops the search.
 
-- chess.com's Analysis switch exists and is on;
-- the board exposes its game API and its mode is one of `fairPlayModes` (`analysis`, `observing`, `review`). `playing`, any unknown mode, or a mode that cannot be read keeps the engine off (it fails closed);
-- the game is standard chess.
-
-chess.com does not offer the Analysis switch during your own live games, so the script stays idle there. The script only ever turns that switch back on while the board is in `observing` mode. When the engine is held back, `__top3ArrowsHybrid.log()` records why (`engineBlocked reason=…`).
+The Analysis switch must be on. In the Chat tab the switch can disappear. Analysis continues only while watching the same game with its evaluation bar still present. The script restores a saved switch preference only in `observing` mode. The diagnostic log records the reason for a blocked analysis.
 
 Using engine help in your own games breaks chess.com's Fair Play policy. This tool is for studying, following broadcasts and watching other people's games.
 
@@ -270,7 +268,7 @@ Using engine help in your own games breaks chess.com's Fair Play policy. This to
 
 Open the browser console on chess.com:
 
-- `[Top3 Arrows] v9.8.1 cargado.` confirms the script is running.
+- `[Top3 Arrows] v9.8.2 cargado.` confirms the script is running.
 - `__top3ArrowsHybrid.config()` returns a copy of the current settings (the console object is read-only, so the page cannot change them through it).
 - `__top3ArrowsHybrid.status()` shows where the arrows come from (`dom`, `engine`, `none` or `off`) and the engine's state.
 - If the arrows are slow to appear, `status().timeline` tells which stage took the time. It gives the milliseconds from the start of the page load to each step: `script`, `board`, `analysisOn`, `engineBoot`, `engineReady` and `arrows`.
@@ -283,17 +281,20 @@ Open the browser console on chess.com:
 The code lives in [`src/`](src/) as ES modules. `chess_analysis_arrows.user.js` and `chrome-extension/content.js` are generated from it, so do not edit them by hand.
 
 ```bash
-npm install
-npm test        # unit tests (SAN, FEN, UCI parsing, fair-play checks) and a smoke test of the built bundle
+npm ci
+npm run check   # build, run the tests, package Firefox and verify both archives
+npm test        # build and run the tests, including the bundled Stockfish and simulated chess.com pages
 npm run build   # writes the userscript and the extension's content.js; the version comes from package.json
 npm run icons   # redraws the extension icons
 npm run package:firefox  # the two zips for addons.mozilla.org, in dist/
 npm run lint:firefox     # Mozilla's add-on linter on dist/firefox
 ```
 
+GitHub Actions runs the checks on pushes and pull requests. It also checks the committed bundles, rebuilds from the source ZIP in a clean directory and compares the unpacked Firefox add-ons.
+
 **Firefox add-on (AMO).** `npm run package:firefox` writes:
 
-- `dist/chesscom-arrows-firefox-<version>.zip`: the add-on to upload. It is a store build: no code is downloaded from outside the package. `content.js` keeps only chess.com's engine and the bundled Stockfish 19 lite (`engine/`, from the npm package `stockfish@19.0.1`, unmodified and checked by hash; GPLv3, see `engine/Copying.txt` and `THIRD_PARTY_NOTICES.txt`). A small `bridge.js` tells the page script where `engine/` is.
+- `dist/chesscom-arrows-firefox-<version>.zip`: the add-on to upload. It is a store build: no remote code is downloaded or executed. `content.js` uses only the bundled Stockfish 19 lite (`engine/`, from the npm package `stockfish@19.0.1`, unmodified and checked by hash; GPLv3, see `LICENSE`, `engine/Copying.txt` and `THIRD_PARTY_NOTICES.txt`). A small `bridge.js` tells the page script where `engine/` is.
 - `dist/chesscom-arrows-source-<version>.zip`: the source code with `BUILD.md`, which AMO asks for because `content.js` is built with esbuild.
 - `dist/firefox/`: the same add-on unzipped, for `about:debugging` and the linter.
 
@@ -305,8 +306,10 @@ The add-on ID in `scripts/package-firefox.mjs` must never change once published:
 | `selectors.js` | Every chess.com selector, and the self-check |
 | `san.js`, `fen.js`, `uci.js` | Pure functions: SAN to squares, FEN, engine output |
 | `board.js` | Reading the board and chess.com's engine lines |
-| `fairplay.js` | When the script's engine may run; keeping Analysis on while watching |
-| `engine.js` | The Stockfish worker |
+| `fairplay.js` | Board and Analysis switch checks for both arrow sources |
+| `arrows.js` | Conversion, filtering and merging of page and engine moves |
+| `engine-sources.js` | Worker discovery, verified downloads and cleanup |
+| `engine.js`, `follow.js` | Stockfish search lifecycle and depth limits |
 | `draw.js` | The SVG arrows |
 | `ui.js`, `i18n.js` | The settings block (in a Shadow DOM) and its texts |
 | `main.js` | The update loop and the observers |

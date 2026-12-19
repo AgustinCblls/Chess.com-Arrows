@@ -1,5 +1,6 @@
 // ─────────────────────────── Motor propio (Stockfish en un Web Worker) ───────────────────────────
-import { CONFIG, CDN_ENGINES, BUNDLED_ENGINE } from './config.js';
+import { CONFIG } from './config.js';
+import { findEngineCandidates } from './engine-sources.js';
 import { log, info, warn, diag, markOnce } from './log.js';
 import { parseInfoLine, createLineCollector } from './uci.js';
 import { followAction, FOLLOW_MAX_DEPTH, FOLLOW_MAX_MS } from './follow.js';
@@ -14,116 +15,18 @@ export function createEngine(PAGE) {
   let candidates = null, candIdx = 0, deadUntil = 0, crashes = 0;
   let bootAttempt = 0, bootCount = 0;
   let optsDirty = false, hashMax = Infinity;
-  let blobUrls = [];
+  let disposeWorker = null;
 
   let searching = false;    // hay un "go" en curso (se espera su "bestmove")
   let discard = false;      // la búsqueda en curso ya no interesa (se envió "stop")
   let searchFen = null;
   let wantedFen = null;
-  const collector = createLineCollector(() => CONFIG.multiPv);
-  let result = null;        // { fen, turn, depth, lines: [{rank, move, reply, pv, type, value, depth}], done }
+  const collector = createLineCollector();
+  let result = null;        // { fen, turn, depth, lines, done, capped, remainingMs }
   let onUpdate = function () {};
   // Seguir la profundidad de chess.com (CONFIG.followChessComDepth)
   let targetDepth = null, targetStable = true; // lo que muestra chess.com y si dejó de subir
-  let searchStartedAt = 0, stopSent = false, cappedFen = null;
-
-  function fetchVerified(url, integrity) {
-    return fetch(url, { integrity, credentials: 'omit', mode: 'cors' })
-      .then(r => { if (!r.ok) throw new Error('HTTP ' + r.status + ' ' + url); return r.blob(); });
-  }
-
-  function blobUrl(blob, type) {
-    const u = URL.createObjectURL(new Blob([blob], { type }));
-    blobUrls.push(u);
-    return u;
-  }
-
-  // Motor descargado de una CDN: el JS (y el WASM si lo hay) se verifican con SRI antes de usarse.
-  // El cargador de Stockfish lee la ruta del .wasm de lo que va tras "#" en la URL del worker.
-  function cdnCandidate(c) {
-    return {
-      label: c.label,
-      create: () => Promise.all([
-        fetchVerified(c.js, c.jsIntegrity),
-        c.wasm ? fetchVerified(c.wasm, c.wasmIntegrity) : Promise.resolve(null)
-      ]).then(([js, wasm]) => {
-        const jsUrl = blobUrl(js, 'application/javascript');
-        return new Worker(wasm ? jsUrl + '#' + encodeURIComponent(blobUrl(wasm, 'application/wasm')) + ',worker' : jsUrl);
-      })
-    };
-  }
-
-  function findEngineCandidates() {
-    const urls = [];
-    const push = u => { if (typeof u === 'string' && u && urls.indexOf(u) === -1) urls.push(u); };
-    const isolated = !!PAGE.crossOriginIsolated && typeof SharedArrayBuffer !== 'undefined';
-
-    // chess.com publica en su configuración las rutas del Stockfish que usa para la barra de evaluación
-    try {
-      const fc = PAGE.chesscom && PAGE.chesscom.featuresConfig;
-      if (fc && typeof fc === 'object') {
-        const releases = Object.keys(fc)
-          .filter(k => /^stockfish_release/i.test(k))
-          .map(k => fc[k])
-          .filter(r => r && typeof r === 'object')
-          .sort((a, b) => (Number(b.version) || 0) - (Number(a.version) || 0));
-        for (const r of releases) {
-          const p = r.lite && r.lite.paths;
-          if (!p) continue;
-          push(p.singleThreaded && p.singleThreaded.loader);
-          if (isolated) push(p.multiThreaded && p.multiThreaded.loader);
-        }
-        for (const r of releases) {
-          const p = r.lite && r.lite.paths;
-          if (p) push(p.asm);
-        }
-      }
-    } catch (e) { /* se intenta la búsqueda genérica */ }
-
-    // Si cambian los nombres de la configuración: buscar cualquier ruta del motor dentro de window.chesscom
-    if (!urls.length) {
-      try {
-        const found = [];
-        const seen = new Set();
-        let budget = 20000;
-        (function walk(o, depth) {
-          if (!o || typeof o !== 'object' || depth > 6 || seen.has(o) || budget <= 0) return;
-          seen.add(o);
-          let keys;
-          try { keys = Object.keys(o); } catch (e) { return; }
-          for (const k of keys) {
-            if (--budget <= 0) return;
-            let v;
-            try { v = o[k]; } catch (e) { continue; }
-            if (typeof v === 'string') {
-              if (/assets-chess-engine\/Stockfish\/stockfish[\w.-]*\.js$/i.test(v)) found.push(v);
-            } else if (v && typeof v === 'object') walk(v, depth + 1);
-          }
-        })(PAGE.chesscom, 0);
-        found.filter(u => /lite-single/i.test(u)).forEach(push);
-        if (isolated) found.filter(u => /lite/i.test(u) && !/single|asm/i.test(u)).forEach(push);
-        found.filter(u => /asm/i.test(u)).forEach(push);
-      } catch (e) { /* quedan las CDN */ }
-    }
-
-    const list = urls.map(u => ({ label: u, create: () => new Worker(u) }));
-    return list.concat(reserveCandidates());
-  }
-
-  // Motores de reserva: el incluido en la extensión (si la hay) y luego los de CDN (solo el userscript)
-  function reserveCandidates() {
-    const list = [];
-    const base = document.documentElement.getAttribute(BUNDLED_ENGINE.baseAttr);
-    if (base && /^(moz|chrome|safari-web)-extension:\/\/[^/]+\/.*\/$/.test(base)) {
-      list.push(cdnCandidate({
-        label: BUNDLED_ENGINE.label,
-        js: base + BUNDLED_ENGINE.js, jsIntegrity: BUNDLED_ENGINE.jsIntegrity,
-        wasm: base + BUNDLED_ENGINE.wasm, wasmIntegrity: BUNDLED_ENGINE.wasmIntegrity
-      }));
-    }
-    CDN_ENGINES.forEach(c => list.push(cdnCandidate(c)));
-    return list;
-  }
+  let stopSent = false, searchStartedAt = 0;
 
   function post(cmd) {
     try { if (worker) worker.postMessage(cmd); } catch (e) { warn('no se pudo enviar "' + cmd + '" al motor:', e); }
@@ -135,15 +38,15 @@ export function createEngine(PAGE) {
     bootTimer = stopTimer = commitTimer = silenceTimer = null;
     if (worker) { try { worker.terminate(); } catch (e) { /* ya terminado */ } }
     worker = null;
-    blobUrls.forEach(u => { try { URL.revokeObjectURL(u); } catch (e) { /* nada */ } });
-    blobUrls = [];
+    disposeWorker?.();
+    disposeWorker = null;
     searching = false; discard = false; searchFen = null;
     state = 'off';
   }
 
   function boot() {
     if (state !== 'off' || Date.now() < deadUntil) return;
-    if (!candidates) candidates = findEngineCandidates();
+    if (!candidates) candidates = findEngineCandidates(PAGE);
     if (candIdx >= candidates.length) {
       candIdx = 0; bootAttempt = 0;
       deadUntil = Date.now() + 30000;
@@ -163,9 +66,10 @@ export function createEngine(PAGE) {
     bootTimer = setTimeout(() => { if (seq === bootSeq) bootTimedOut(limit); }, limit);
     Promise.resolve()
       .then(() => cand.create())
-      .then(w => {
-        if (seq !== bootSeq) { try { w.terminate(); } catch (e) { /* nada */ } return; }
+      .then(({ worker: w, dispose }) => {
+        if (seq !== bootSeq) { w.terminate(); dispose?.(); return; }
         worker = w;
+        disposeWorker = dispose;
         w.onmessage = ev => { if (seq === bootSeq) onMessage(ev.data); };
         w.onerror = ev => {
           if (ev && ev.preventDefault) ev.preventDefault();
@@ -249,11 +153,15 @@ export function createEngine(PAGE) {
       clearTimeout(stopTimer); stopTimer = null;
       clearTimeout(silenceTimer); silenceTimer = null;
       const stale = discard;
-      if (!stale && CONFIG.followChessComDepth && Date.now() - searchStartedAt >= FOLLOW_MAX_MS - 300) cappedFen = searchFen;
       searching = false; discard = false;
       if (!stale && result && result.fen === searchFen) {
         flushCommit();
         result.done = true;
+        // Mate o ahogado: sin jugada legal nunca habrá una profundidad mayor.
+        // Tampoco reiterar si el motor terminó sin enviar una variante utilizable.
+        if (/^bestmove\s+(?:\(none\)|0000)(?:\s|$)/.test(line)) result.lines = [];
+        result.remainingMs -= Date.now() - searchStartedAt;
+        result.capped = !result.lines.length || result.remainingMs <= 300;
         crashes = 0;
         onUpdate();
       }
@@ -278,7 +186,7 @@ export function createEngine(PAGE) {
     return {
       target: targetDepth, stable: targetStable, ourDepth: result ? result.depth : 0,
       searching: searching && !discard, stopSent, done: !!(result && result.done),
-      capped: !!(result && cappedFen === result.fen), maxDepth: CONFIG.maxDepth
+      capped: !!result?.capped, maxDepth: CONFIG.maxDepth
     };
   }
 
@@ -317,14 +225,14 @@ export function createEngine(PAGE) {
   function start(fen, keep) {
     if (optsDirty) applyOptions();
     searching = true; discard = false; searchFen = fen; stopSent = false;
-    searchStartedAt = Date.now();
     collector.reset();
     if (keep && result && result.fen === fen) result.done = false;
-    else result = { fen, turn: fen.split(' ')[1] === 'b' ? 'b' : 'w', depth: 0, lines: [], done: false };
+    else result = { fen, turn: fen.split(' ')[1] === 'b' ? 'b' : 'w', depth: 0, lines: [], done: false, capped: false, remainingMs: FOLLOW_MAX_MS };
     log(keep ? 'retomando' : 'analizando', fen);
     post('position fen ' + fen);
+    searchStartedAt = Date.now();
     post(CONFIG.followChessComDepth
-      ? 'go depth ' + FOLLOW_MAX_DEPTH + ' movetime ' + FOLLOW_MAX_MS
+      ? 'go depth ' + FOLLOW_MAX_DEPTH + ' movetime ' + result.remainingMs
       : 'go depth ' + CONFIG.maxDepth + ' movetime ' + CONFIG.maxTimeMs);
     // Vigilancia: a veces el worker se queda sin responder (visto al empezar una revancha). Si no dice
     // nada enseguida se reinicia; tras tres seguidas se trata como un fallo del motor.
@@ -421,7 +329,8 @@ export function createEngine(PAGE) {
   // Solo para pruebas: fuerza los motores de reserva (incluido y CDN) saltándose el de chess.com
   function forceReserveOnly() {
     killWorker();
-    candidates = reserveCandidates();
+    result = null;
+    candidates = findEngineCandidates(PAGE, true);
     candIdx = 0; bootAttempt = 0; deadUntil = 0;
     if (wantedFen) boot();
   }
